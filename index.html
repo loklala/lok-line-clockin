@@ -56,8 +56,9 @@
         <div class="min-w-0">
           <div class="text-sm font-bold leading-tight flex items-center gap-1.5">
             <span class="truncate">LOK 出勤小幫手</span>
-            <span class="text-[10px] bg-white/15 text-slate-200 px-1.5 py-0.5 rounded font-mono shrink-0">v2</span>
+            <span class="text-[10px] bg-white/15 text-slate-200 px-1.5 py-0.5 rounded font-mono shrink-0">v3</span>
             <span id="dryRunBadge" class="hidden text-[10px] bg-amber-400 text-slate-900 px-1.5 py-0.5 rounded font-bold shrink-0">演練模式</span>
+            <span id="syncBadge" class="hidden text-[10px] bg-sky-400/90 text-slate-900 px-1.5 py-0.5 rounded font-semibold shrink-0">同步中…</span>
           </div>
           <div id="empHeaderSub" class="text-[11px] text-slate-300 truncate">連線驗證中…</div>
         </div>
@@ -201,6 +202,41 @@
     };
 
     const WEEKDAY_NAMES = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+    const CACHE_KEY = 'LOK_CLOCKIN_CACHE_V3';
+
+    function saveLocalCache() {
+      try {
+        if (!state.employee) return;
+        const snapshot = {
+          savedAt: Date.now(),
+          dryRun: state.dryRun,
+          today: state.today,
+          employee: state.employee,
+          todayShift: state.todayShift,
+          weekSchedule: state.weekSchedule,
+          balances: state.balances,
+          todayPunches: state.todayPunches,
+          recentPunches: state.recentPunches.slice(0, 15),
+          recentLeaves: state.recentLeaves.slice(0, 15),
+          pendingApprovals: state.pendingApprovals
+        };
+        localStorage.setItem(CACHE_KEY, JSON.stringify(snapshot));
+      } catch (ignore) {}
+    }
+
+    function loadLocalCache() {
+      try {
+        const raw = localStorage.getItem(CACHE_KEY);
+        if (!raw) return null;
+        return JSON.parse(raw);
+      } catch (ignore) {
+        return null;
+      }
+    }
+
+    function clearLocalCache() {
+      try { localStorage.removeItem(CACHE_KEY); } catch (ignore) {}
+    }
 
     const state = {
       idToken: '',
@@ -344,9 +380,28 @@
         return;
       }
 
-      el('loadingView').classList.remove('hidden');
-      el('noticeView').classList.add('hidden');
-      el('appView').classList.add('hidden');
+      const cached = loadLocalCache();
+      if (cached && cached.employee && cached.today) {
+        state.dryRun = Boolean(cached.dryRun);
+        state.today = cached.today;
+        state.employee = cached.employee;
+        state.todayShift = cached.todayShift || null;
+        state.weekSchedule = cached.weekSchedule || {};
+        state.balances = cached.balances || state.balances;
+        state.todayPunches = cached.todayPunches || [];
+        state.recentPunches = cached.recentPunches || [];
+        state.recentLeaves = cached.recentLeaves || [];
+        state.pendingApprovals = cached.pendingApprovals || { makeups: [], leaves: [] };
+        el('loadingView').classList.add('hidden');
+        el('noticeView').classList.add('hidden');
+        el('appView').classList.remove('hidden');
+        el('syncBadge').classList.remove('hidden');
+        renderAll();
+      } else {
+        el('loadingView').classList.remove('hidden');
+        el('noticeView').classList.add('hidden');
+        el('appView').classList.add('hidden');
+      }
 
       try {
         el('loadingText').textContent = '正在連線 LINE LIFF…';
@@ -371,6 +426,8 @@
       const data = await callGasApi('getInitData');
       if (!data.ok) {
         if (data.code === 'UNBOUND_LINE_ACCOUNT') {
+          clearLocalCache();
+          el('syncBadge').classList.add('hidden');
           el('empHeaderSub').textContent = '帳號尚未綁定';
           showNotice('帳號尚未綁定', data.error, { lineUserId: data.lineUserId });
           return;
@@ -389,9 +446,11 @@
       state.recentLeaves = data.recentLeaves || [];
       state.pendingApprovals = data.pendingApprovals || { makeups: [], leaves: [] };
 
+      el('syncBadge').classList.add('hidden');
       el('loadingView').classList.add('hidden');
       el('noticeView').classList.add('hidden');
       el('appView').classList.remove('hidden');
+      saveLocalCache();
 
       if (isFirstLoad && state.messages.length === 0) {
         const greeting = state.todayShift
@@ -705,6 +764,7 @@
           addMessage('user', `申請${payload.category}\n${payload.date} ${payload.startTime}–${payload.endTime}`);
           addMessage('bot', res.message);
           showToast(res.message);
+          saveLocalCache();
           renderAll();
         } catch (err) {
           showToast(err.message || '送出失敗', 'error');
@@ -777,6 +837,7 @@
           addMessage('user', `補卡申請：${payload.effectiveDate} ${payload.direction} ${payload.effectiveTime}`);
           addMessage('bot', res.message);
           showToast(res.message);
+          saveLocalCache();
           renderAll();
         } catch (err) {
           showToast(err.message || '送出失敗', 'error');
@@ -846,6 +907,7 @@
             }
             showToast(res.message);
             addMessage('bot', `已完成審核：${res.message}`);
+            saveLocalCache();
             renderAll();
             openBossDrawer();
           } catch (err) {
@@ -889,6 +951,7 @@
         addMessage('user', `打${direction}卡`);
         addMessage('bot', res.message);
         showToast(res.message);
+        saveLocalCache();
         renderAll();
       } catch (err) {
         labelEl.textContent = prevLabel;
@@ -905,6 +968,7 @@
         const res = await callGasApi('setReminderToggle', { enabled });
         if (!res.ok) throw new Error(res.error);
         state.employee.remindBeforeShift = enabled;
+        saveLocalCache();
         showToast(res.message);
         addMessage('bot', res.message);
       } catch (err) {
